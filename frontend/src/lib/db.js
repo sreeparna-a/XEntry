@@ -34,9 +34,8 @@ export function getDB() {
 
 /**
  * Saves roster from GET /api/roster into IndexedDB.
- * MONOTONIC MERGE RULE:
- * A pass is "used" if the server says used OR the local copy says used.
- * Never un-use a pass locally.
+ * Preserves local used state only while an offline check-in is still pendingSync;
+ * otherwise trusts the server snapshot and prunes passes deleted on the server.
  */
 export async function mergeRosterIntoDB(roster, { etag = null } = {}) {
   const db = await getDB();
@@ -52,18 +51,33 @@ export async function mergeRosterIntoDB(roster, { etag = null } = {}) {
     await metaStore.put(etag, "rosterEtag");
   }
 
-  for (const serverPass of roster.passes || []) {
+  const serverPasses = roster.passes || [];
+  const serverIds = new Set(serverPasses.map((p) => p.id));
+
+  // Remove stale passes that no longer exist on the server
+  const existingKeys = await passStore.getAllKeys();
+  for (const key of existingKeys) {
+    if (!serverIds.has(key)) {
+      await passStore.delete(key);
+    }
+  }
+
+  for (const serverPass of serverPasses) {
     const localPass = await passStore.get(serverPass.id);
-    const mergedUsedAt = serverPass.usedAt || localPass?.usedAt || null;
+    const keepLocalPending = Boolean(!serverPass.usedAt && localPass?.pendingSync);
+    const mergedUsedAt =
+      serverPass.usedAt || (keepLocalPending ? localPass.usedAt : null);
     const mergedUsedByGate = serverPass.usedAt
       ? serverPass.usedByGate
-      : localPass?.usedByGate || serverPass.usedByGate || null;
+      : keepLocalPending
+      ? localPass.usedByGate || null
+      : null;
 
     await passStore.put({
       ...serverPass,
       usedAt: mergedUsedAt,
       usedByGate: mergedUsedByGate,
-      pendingSync: Boolean(!serverPass.usedAt && localPass?.pendingSync),
+      pendingSync: keepLocalPending,
     });
   }
 
