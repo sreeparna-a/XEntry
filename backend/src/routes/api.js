@@ -16,7 +16,7 @@ const router = Router();
 const issuePassSchema = z.object({
   name: z.string().trim().min(2, "Student name is required").max(120),
   rollNo: z.string().trim().min(2, "Roll number is required").max(40),
-  email: z.string().trim().email("Invalid email").optional().or(z.literal("")),
+  email: z.string().trim().min(1, "Email is required").email("Invalid email address"),
   department: z.string().trim().max(60).optional().or(z.literal("")),
   workshopId: z.string().trim().min(1, "Workshop is required"),
 });
@@ -188,13 +188,13 @@ router.post("/passes", async (req, res, next) => {
       where: { rollNo: normalizedRoll },
       update: {
         name,
-        ...(email ? { email } : {}),
+        email,
         ...(department ? { department } : {}),
       },
       create: {
         rollNo: normalizedRoll,
         name,
-        email: email || null,
+        email,
         department: department || null,
       },
     });

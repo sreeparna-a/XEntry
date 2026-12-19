@@ -52,7 +52,7 @@ export default function IssuePage({ isOnline }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!name.trim() || !rollNo.trim() || !workshopId) return;
+    if (!name.trim() || !rollNo.trim() || !email.trim() || !workshopId) return;
 
     setSubmitting(true);
     setError("");
@@ -142,10 +142,11 @@ export default function IssuePage({ isOnline }) {
             </div>
 
             <div className="field">
-              <label htmlFor="student-email">Email (optional)</label>
+              <label htmlFor="student-email">Email *</label>
               <input
                 id="student-email"
                 type="email"
+                required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="student@college.edu"
