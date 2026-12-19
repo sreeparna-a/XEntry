@@ -17,10 +17,9 @@ function App() {
   const [browserOnline, setBrowserOnline] = useState(
     typeof navigator !== "undefined" ? navigator.onLine : true
   );
-  const [simulateOffline, setSimulateOffline] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
 
-  const isOnline = browserOnline && !simulateOffline;
+  const isOnline = browserOnline;
 
   useEffect(() => {
     const handleOnline = () => setBrowserOnline(true);
@@ -157,20 +156,8 @@ function App() {
           <div className="status-controls">
             <span className={`net-pill ${isOnline ? "online" : "offline"}`}>
               <span className="net-dot" />
-              {isOnline
-                ? "Online"
-                : simulateOffline
-                ? "Offline (Simulated)"
-                : "Offline"}
+              {isOnline ? "Online" : "Offline"}
             </span>
-            <button
-              type="button"
-              className={`btn btn-sm ${simulateOffline ? "btn-warning" : "btn-ghost"}`}
-              onClick={() => setSimulateOffline((v) => !v)}
-              title="Toggle simulated hall Wi-Fi drop for quick offline demo"
-            >
-              {simulateOffline ? "Reconnect Wi-Fi" : "Simulate Offline"}
-            </button>
           </div>
         </header>
 
