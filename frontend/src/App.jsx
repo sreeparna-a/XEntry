@@ -3,7 +3,15 @@ import { BrowserRouter, Navigate, NavLink, Route, Routes } from "react-router-do
 import GatePage from "./pages/GatePage";
 import IssuePage from "./pages/IssuePage";
 import DashboardPage from "./pages/DashboardPage";
-import { getPendingQueue } from "./lib/db";
+import { getPendingQueue, getRosterMeta } from "./lib/db";
+import {
+  AUTO_REFRESH_INTERVAL_MS,
+  computeNextRefreshDelay,
+  getLastRosterSyncMs,
+  refreshOfflineRoster,
+  subscribeOfflineSync,
+  syncOfflinePendingQueue,
+} from "./lib/offlineSync";
 
 function App() {
   const [browserOnline, setBrowserOnline] = useState(
@@ -21,15 +29,96 @@ function App() {
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
 
-    getPendingQueue()
-      .then((q) => setPendingCount(q.length))
-      .catch(() => {});
+    const refreshPendingCount = () => {
+      getPendingQueue()
+        .then((q) => setPendingCount(q.length))
+        .catch(() => {});
+    };
+
+    refreshPendingCount();
+    const unsubscribe = subscribeOfflineSync(refreshPendingCount);
 
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      unsubscribe();
     };
   }, []);
+
+  // App-wide background offline cache refresh (every 1 minute) + pending queue sync.
+  // Runs regardless of which page the user is on so offline mode is always ready.
+  useEffect(() => {
+    if (!isOnline) return;
+
+    let cancelled = false;
+    let timerId = null;
+    let consecutiveErrors = 0;
+
+    const clearTimer = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const runCycle = async () => {
+      if (cancelled) return;
+      try {
+        await syncOfflinePendingQueue();
+      } catch {
+        // Keep pending events in IndexedDB and retry next cycle
+      }
+
+      try {
+        await refreshOfflineRoster({ force: false });
+        consecutiveErrors = 0;
+      } catch {
+        consecutiveErrors = Math.min(consecutiveErrors + 1, 4);
+      }
+
+      if (!cancelled && document.visibilityState !== "hidden") {
+        clearTimer();
+        timerId = setTimeout(runCycle, computeNextRefreshDelay(consecutiveErrors));
+      }
+    };
+
+    const handleVisibilityChange = async () => {
+      if (cancelled) return;
+      if (document.visibilityState === "hidden") {
+        clearTimer();
+        return;
+      }
+
+      // Tab became visible again: refresh immediately if cache is missing or stale (> 1 min)
+      const meta = await getRosterMeta().catch(() => null);
+      const isStale =
+        !meta?.publicKey ||
+        Date.now() - getLastRosterSyncMs() >= AUTO_REFRESH_INTERVAL_MS;
+
+      if (isStale) {
+        runCycle();
+      } else {
+        clearTimer();
+        const remaining = Math.max(
+          2000,
+          AUTO_REFRESH_INTERVAL_MS - (Date.now() - getLastRosterSyncMs())
+        );
+        timerId = setTimeout(runCycle, remaining);
+      }
+    };
+
+    if (document.visibilityState !== "hidden") {
+      runCycle();
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      clearTimer();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [isOnline]);
 
   return (
     <BrowserRouter>

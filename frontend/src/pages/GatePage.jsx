@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 import QrScanner from "../components/QrScanner";
-import { fetchRoster, submitCheckIn, syncOfflineEvents } from "../api";
+import { submitCheckIn } from "../api";
 import {
   formatShortCode,
   normalizeShortCode,
@@ -17,14 +17,15 @@ import {
   getSyncHistory,
   loadGateConfig,
   markPassUsedLocally,
-  mergeRosterIntoDB,
-  recordSyncResults,
-  removePendingEvents,
   saveGateConfig,
   upsertPassInLocalCache,
 } from "../lib/db";
-
-const ROSTER_REFRESH_MS = 30000;
+import {
+  notifyLocalCacheChanged,
+  refreshOfflineRoster,
+  subscribeOfflineSync,
+  syncOfflinePendingQueue,
+} from "../lib/offlineSync";
 
 function formatTime(iso) {
   if (!iso) return "—";
@@ -107,7 +108,8 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
   const [syncing, setSyncing] = useState(false);
   const [rosterError, setRosterError] = useState("");
 
-  const syncingRef = useRef(false);
+  const gateIdRef = useRef(gateId);
+  gateIdRef.current = gateId;
 
   const loadLocalState = useCallback(async () => {
     const [m, queue, history] = await Promise.all([
@@ -120,21 +122,23 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
     setSyncHistory(history);
     onPendingCountChange?.(queue.length);
 
-    if (!workshopId && m.workshops?.length > 0) {
-      const firstId = m.workshops[0].id;
-      setWorkshopId(firstId);
-      saveGateConfig({ gateId, workshopId: firstId });
+    if (m.workshops?.length > 0) {
+      setWorkshopId((prev) => {
+        if (prev) return prev;
+        const firstId = m.workshops[0].id;
+        saveGateConfig({ gateId: gateIdRef.current, workshopId: firstId });
+        return firstId;
+      });
     }
-  }, [gateId, workshopId, onPendingCountChange]);
+  }, [onPendingCountChange]);
 
   const refreshRoster = useCallback(
-    async ({ silent = false } = {}) => {
+    async ({ silent = false, force = false } = {}) => {
       if (!isOnline) return;
       if (!silent) setRefreshingRoster(true);
       setRosterError("");
       try {
-        const roster = await fetchRoster();
-        await mergeRosterIntoDB(roster);
+        await refreshOfflineRoster({ force });
         await loadLocalState();
       } catch (err) {
         if (!silent) {
@@ -150,58 +154,25 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
   );
 
   const runSync = useCallback(async () => {
-    if (!isOnline || syncingRef.current) return;
-    const queue = await getPendingQueue();
-    if (queue.length === 0) return;
-
-    syncingRef.current = true;
+    if (!isOnline) return;
     setSyncing(true);
     try {
-      const response = await syncOfflineEvents({
-        gateId: gateId.trim() || "Gate-A",
-        events: queue.map((ev) => ({
-          clientEventId: ev.clientEventId,
-          passId: ev.passId,
-          workshopId: ev.workshopId,
-          gateId: ev.gateId,
-          scannedAt: ev.scannedAt,
-        })),
-      });
-
-      const results = response.results || [];
-      const syncedIds = results.map((r) => r.clientEventId);
-
-      await recordSyncResults(results, response.syncedAt || new Date().toISOString());
-      await removePendingEvents(syncedIds);
-      await refreshRoster({ silent: true });
+      await syncOfflinePendingQueue({ gateId: gateIdRef.current });
       await loadLocalState();
     } catch {
       // keep events in IndexedDB queue and retry on next sync
     } finally {
-      syncingRef.current = false;
       setSyncing(false);
     }
-  }, [isOnline, gateId, refreshRoster, loadLocalState]);
+  }, [isOnline, loadLocalState]);
 
-  // Initial load from IndexedDB + roster fetch if online
+  // Initial load from IndexedDB + subscribe to app-wide 1-minute auto-refresh & cross-tab updates
   useEffect(() => {
     loadLocalState();
+    return subscribeOfflineSync(() => {
+      loadLocalState();
+    });
   }, [loadLocalState]);
-
-  // When online: refresh roster immediately, sync any pending queue, and refresh every 30s
-  useEffect(() => {
-    if (!isOnline) return;
-
-    refreshRoster({ silent: false });
-    runSync();
-
-    const interval = setInterval(() => {
-      refreshRoster({ silent: true });
-      runSync();
-    }, ROSTER_REFRESH_MS);
-
-    return () => clearInterval(interval);
-  }, [isOnline, refreshRoster, runSync]);
 
   const handleGateIdChange = (val) => {
     setGateId(val);
@@ -356,6 +327,7 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
 
             if (serverRes.pass) {
               await upsertPassInLocalCache(serverRes.pass);
+              notifyLocalCacheChanged("CHECKIN_ONLINE");
               await loadLocalState();
             }
 
@@ -496,6 +468,7 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
         };
 
         await enqueueOfflineCheckIn(event);
+        notifyLocalCacheChanged("CHECKIN_OFFLINE");
         await loadLocalState();
 
         presentVerdict({
@@ -597,14 +570,14 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
             <strong>{meta.publicKey ? "Loaded (Ed25519)" : "Missing"}</strong>
           </div>
           <div className="meta-chip">
-            <span>Last Refresh</span>
+            <span>Last Refresh (Auto · 1m)</span>
             <strong>{formatTime(meta.lastRosterRefreshAt)}</strong>
           </div>
           <div className="meta-actions">
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => refreshRoster({ silent: false })}
+              onClick={() => refreshRoster({ silent: false, force: true })}
               disabled={!isOnline || refreshingRoster}
             >
               {refreshingRoster ? "Refreshing..." : "Refresh Roster"}
@@ -802,13 +775,12 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
-              <div className={`modal-icon modal-icon-${verdict.status.toLowerCase()}`}>
-                {verdict.status === "ALLOWED"
-                  ? "✓"
-                  : verdict.status === "WRONG_WORKSHOP"
-                  ? "!"
-                  : "✕"}
-              </div>
+              {verdict.status === "ALLOWED" && (
+                <div className="modal-icon modal-icon-allowed">✓</div>
+              )}
+              {verdict.status === "WRONG_WORKSHOP" && (
+                <div className="modal-icon modal-icon-wrong_workshop">!</div>
+              )}
               <div className="modal-badges">
                 <span
                   className={`pill ${

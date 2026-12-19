@@ -13,6 +13,120 @@ import {
 
 const router = Router();
 
+// --- Roster snapshot cache & single-flight coalescing ---
+// Protects Postgres (Neon) when many gates auto-refresh every minute.
+const ROSTER_CACHE_TTL_MS = 30_000; // Max 2 DB queries/min across all gates
+const MIN_ROSTER_REQUERY_MS = 5_000; // Cooldown during rapid check-in bursts
+
+let rosterCache = {
+  payload: null, // { publicKey, generatedAt, workshops, passes }
+  etag: null,
+  fetchedAt: 0,
+  dirty: true,
+};
+let rosterInFlight = null;
+
+function markRosterDirty() {
+  rosterCache.dirty = true;
+}
+
+async function getCachedRoster({ force = false } = {}) {
+  const now = Date.now();
+  const age = now - rosterCache.fetchedAt;
+
+  const isFresh =
+    !force &&
+    rosterCache.payload &&
+    ((!rosterCache.dirty && age < ROSTER_CACHE_TTL_MS) ||
+      (rosterCache.dirty && age < MIN_ROSTER_REQUERY_MS));
+
+  if (isFresh) {
+    return {
+      payload: rosterCache.payload,
+      etag: rosterCache.etag,
+      cacheStatus: "HIT",
+    };
+  }
+
+  // Coalesce concurrent cold/stale requests into a single DB round-trip
+  if (!rosterInFlight) {
+    rosterInFlight = (async () => {
+      const [workshops, passes] = await Promise.all([
+        prisma.workshop.findMany({
+          orderBy: { startsAt: "asc" },
+          select: {
+            id: true,
+            slug: true,
+            name: true,
+            room: true,
+            startsAt: true,
+            capacity: true,
+          },
+        }),
+        prisma.pass.findMany({
+          orderBy: { issuedAt: "desc" },
+          select: {
+            id: true,
+            code: true,
+            studentId: true,
+            workshopId: true,
+            usedAt: true,
+            usedByGate: true,
+            student: {
+              select: { name: true, rollNo: true, department: true },
+            },
+          },
+        }),
+      ]);
+
+      const serializedPasses = passes.map((p) => ({
+        id: p.id,
+        code: p.code,
+        studentId: p.studentId,
+        studentName: p.student.name,
+        rollNo: p.student.rollNo,
+        department: p.student.department,
+        workshopId: p.workshopId,
+        usedAt: p.usedAt,
+        usedByGate: p.usedByGate,
+      }));
+
+      const publicKey = getPublicKeyBase64();
+      // Deterministic hash excluding generatedAt so unchanged data keeps the same ETag
+      const hashInput = JSON.stringify({
+        publicKey,
+        workshops,
+        passes: serializedPasses,
+      });
+      const etag = `W/"${crypto
+        .createHash("sha256")
+        .update(hashInput)
+        .digest("base64url")
+        .slice(0, 22)}"`;
+
+      const payload = {
+        publicKey,
+        generatedAt: new Date().toISOString(),
+        workshops,
+        passes: serializedPasses,
+      };
+
+      rosterCache = {
+        payload,
+        etag,
+        fetchedAt: Date.now(),
+        dirty: false,
+      };
+
+      return { payload, etag, cacheStatus: "MISS" };
+    })().finally(() => {
+      rosterInFlight = null;
+    });
+  }
+
+  return rosterInFlight;
+}
+
 const issuePassSchema = z.object({
   name: z.string().trim().min(2, "Student name is required").max(120),
   rollNo: z.string().trim().min(2, "Roll number is required").max(40),
@@ -85,29 +199,36 @@ function serializePass(pass) {
 // GET /api/workshops
 router.get("/workshops", async (req, res, next) => {
   try {
-    const workshops = await prisma.workshop.findMany({
-      orderBy: { startsAt: "asc" },
-      include: {
-        passes: {
-          select: { usedAt: true },
-        },
-      },
-    });
+    const [workshops, issuedCounts, checkedInCounts] = await Promise.all([
+      prisma.workshop.findMany({
+        orderBy: { startsAt: "asc" },
+      }),
+      prisma.pass.groupBy({
+        by: ["workshopId"],
+        _count: { _all: true },
+      }),
+      prisma.pass.groupBy({
+        by: ["workshopId"],
+        where: { usedAt: { not: null } },
+        _count: { _all: true },
+      }),
+    ]);
 
-    const data = workshops.map((w) => {
-      const issuedCount = w.passes.length;
-      const checkedInCount = w.passes.filter((p) => p.usedAt !== null).length;
-      return {
-        id: w.id,
-        slug: w.slug,
-        name: w.name,
-        room: w.room,
-        startsAt: w.startsAt,
-        capacity: w.capacity,
-        issuedCount,
-        checkedInCount,
-      };
-    });
+    const issuedMap = new Map(issuedCounts.map((r) => [r.workshopId, r._count._all]));
+    const checkedInMap = new Map(
+      checkedInCounts.map((r) => [r.workshopId, r._count._all])
+    );
+
+    const data = workshops.map((w) => ({
+      id: w.id,
+      slug: w.slug,
+      name: w.name,
+      room: w.room,
+      startsAt: w.startsAt,
+      capacity: w.capacity,
+      issuedCount: issuedMap.get(w.id) || 0,
+      checkedInCount: checkedInMap.get(w.id) || 0,
+    }));
 
     res.json({ workshops: data });
   } catch (err) {
@@ -118,44 +239,24 @@ router.get("/workshops", async (req, res, next) => {
 // GET /api/roster — Cached by gates for full offline operation
 router.get("/roster", async (req, res, next) => {
   try {
-    const [workshops, passes] = await Promise.all([
-      prisma.workshop.findMany({
-        orderBy: { startsAt: "asc" },
-        select: {
-          id: true,
-          slug: true,
-          name: true,
-          room: true,
-          startsAt: true,
-          capacity: true,
-        },
-      }),
-      prisma.pass.findMany({
-        orderBy: { issuedAt: "desc" },
-        include: {
-          student: {
-            select: { name: true, rollNo: true, department: true },
-          },
-        },
-      }),
-    ]);
+    const force = req.query.force === "1" || req.query.force === "true";
+    const { payload, etag, cacheStatus } = await getCachedRoster({ force });
 
-    res.json({
-      publicKey: getPublicKeyBase64(),
-      generatedAt: new Date().toISOString(),
-      workshops,
-      passes: passes.map((p) => ({
-        id: p.id,
-        code: p.code,
-        studentId: p.studentId,
-        studentName: p.student.name,
-        rollNo: p.student.rollNo,
-        department: p.student.department,
-        workshopId: p.workshopId,
-        usedAt: p.usedAt,
-        usedByGate: p.usedByGate,
-      })),
-    });
+    res.setHeader("ETag", etag);
+    res.setHeader("X-Roster-Cache", cacheStatus);
+    res.setHeader(
+      "Cache-Control",
+      force
+        ? "no-cache"
+        : "public, max-age=0, s-maxage=20, stale-while-revalidate=40"
+    );
+
+    const ifNoneMatch = req.headers["if-none-match"];
+    if (!force && ifNoneMatch && ifNoneMatch.trim() === etag) {
+      return res.status(304).end();
+    }
+
+    res.json(payload);
   } catch (err) {
     next(err);
   }
@@ -236,6 +337,8 @@ router.post("/passes", async (req, res, next) => {
       },
       include: { student: true, workshop: true },
     });
+
+    markRosterDirty();
 
     res.status(201).json({
       success: true,
@@ -415,6 +518,7 @@ router.post("/checkin", async (req, res, next) => {
     });
 
     if (updated.count === 1) {
+      markRosterDirty();
       const freshPass = {
         ...pass,
         usedAt: scanTime,
@@ -578,6 +682,7 @@ router.post("/sync", async (req, res, next) => {
       });
 
       if (updated.count === 1) {
+        markRosterDirty();
         await prisma.checkInLog.create({
           data: {
             clientEventId: ev.clientEventId,

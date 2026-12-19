@@ -38,7 +38,7 @@ export function getDB() {
  * A pass is "used" if the server says used OR the local copy says used.
  * Never un-use a pass locally.
  */
-export async function mergeRosterIntoDB(roster) {
+export async function mergeRosterIntoDB(roster, { etag = null } = {}) {
   const db = await getDB();
   const tx = db.transaction(["meta", "passes"], "readwrite");
   const metaStore = tx.objectStore("meta");
@@ -48,6 +48,9 @@ export async function mergeRosterIntoDB(roster) {
   await metaStore.put(roster.generatedAt, "generatedAt");
   await metaStore.put(roster.workshops || [], "workshops");
   await metaStore.put(new Date().toISOString(), "lastRosterRefreshAt");
+  if (etag) {
+    await metaStore.put(etag, "rosterEtag");
+  }
 
   for (const serverPass of roster.passes || []) {
     const localPass = await passStore.get(serverPass.id);
@@ -67,22 +70,42 @@ export async function mergeRosterIntoDB(roster) {
   await tx.done;
 }
 
+export async function touchRosterRefreshTime(etag = null) {
+  const db = await getDB();
+  const tx = db.transaction("meta", "readwrite");
+  const nowIso = new Date().toISOString();
+  await tx.store.put(nowIso, "lastRosterRefreshAt");
+  if (etag) {
+    await tx.store.put(etag, "rosterEtag");
+  }
+  await tx.done;
+  return nowIso;
+}
+
 export async function getRosterMeta() {
   const db = await getDB();
-  const [publicKey, generatedAt, workshops, lastRosterRefreshAt, passCount] =
-    await Promise.all([
-      db.get("meta", "publicKey"),
-      db.get("meta", "generatedAt"),
-      db.get("meta", "workshops"),
-      db.get("meta", "lastRosterRefreshAt"),
-      db.count("passes"),
-    ]);
+  const [
+    publicKey,
+    generatedAt,
+    workshops,
+    lastRosterRefreshAt,
+    rosterEtag,
+    passCount,
+  ] = await Promise.all([
+    db.get("meta", "publicKey"),
+    db.get("meta", "generatedAt"),
+    db.get("meta", "workshops"),
+    db.get("meta", "lastRosterRefreshAt"),
+    db.get("meta", "rosterEtag"),
+    db.count("passes"),
+  ]);
 
   return {
     publicKey: publicKey || null,
     generatedAt: generatedAt || null,
     workshops: workshops || [],
     lastRosterRefreshAt: lastRosterRefreshAt || null,
+    rosterEtag: rosterEtag || null,
     passCount: passCount || 0,
   };
 }

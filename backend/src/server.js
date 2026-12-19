@@ -28,6 +28,7 @@ app.use(
       }
       return callback(null, true);
     },
+    exposedHeaders: ["ETag", "X-Roster-Cache"],
   })
 );
 

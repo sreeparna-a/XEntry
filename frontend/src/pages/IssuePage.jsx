@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { fetchPasses, fetchWorkshops, issuePass } from "../api";
 import PassCard from "../components/PassCard";
 import { formatShortCode } from "../lib/crypto";
+import { upsertPassInLocalCache } from "../lib/db";
+import { notifyLocalCacheChanged } from "../lib/offlineSync";
 
 export default function IssuePage({ isOnline }) {
   const [workshops, setWorkshops] = useState([]);
@@ -68,6 +70,10 @@ export default function IssuePage({ isOnline }) {
       });
 
       setSelectedPass(res.pass);
+      if (res.pass) {
+        await upsertPassInLocalCache(res.pass).catch(() => {});
+        notifyLocalCacheChanged("PASS_ISSUED");
+      }
       setIssuedNotice(
         res.alreadyIssued
           ? "Student already had a pass for this workshop — showing existing signed pass."

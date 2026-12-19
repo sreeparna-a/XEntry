@@ -23,9 +23,34 @@ export const fetchWorkshops = async () => {
   return data.workshops;
 };
 
-export const fetchRoster = async () => {
-  const { data } = await api.get("/api/roster", { timeout: 8000 });
-  return data;
+export const fetchRoster = async ({ etag = null, force = false } = {}) => {
+  const headers = {};
+  if (etag && !force) {
+    headers["If-None-Match"] = etag;
+  }
+
+  const response = await api.get("/api/roster", {
+    timeout: 8000,
+    headers,
+    params: force ? { force: 1 } : undefined,
+    validateStatus: (status) => (status >= 200 && status < 300) || status === 304,
+  });
+
+  const nextEtag = response.headers?.etag || etag || null;
+
+  if (response.status === 304) {
+    return {
+      notModified: true,
+      etag: nextEtag,
+      roster: null,
+    };
+  }
+
+  return {
+    notModified: false,
+    etag: nextEtag,
+    roster: response.data,
+  };
 };
 
 export const issuePass = async (payload) => {
