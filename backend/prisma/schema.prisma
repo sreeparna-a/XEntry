@@ -1,0 +1,67 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model Workshop {
+  id        String   @id @default(cuid())
+  slug      String   @unique
+  name      String
+  room      String
+  startsAt  DateTime
+  capacity  Int      @default(150)
+  createdAt DateTime @default(now())
+
+  passes Pass[]
+}
+
+model Student {
+  id         String   @id @default(cuid())
+  rollNo     String   @unique
+  name       String
+  email      String?
+  department String?
+  createdAt  DateTime @default(now())
+
+  passes Pass[]
+}
+
+model Pass {
+  id         String    @id @default(cuid())
+  code       String    @unique
+  studentId  String
+  workshopId String
+  token      String
+  issuedAt   DateTime  @default(now())
+  usedAt     DateTime?
+  usedByGate String?
+
+  student  Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  workshop Workshop @relation(fields: [workshopId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, workshopId])
+  @@index([workshopId])
+}
+
+model CheckInLog {
+  id            String   @id @default(cuid())
+  clientEventId String?  @unique
+  passId        String?
+  passCode      String?
+  studentName   String?
+  workshopId    String?
+  gateId        String
+  verdict       String
+  source        String   @default("ONLINE")
+  scannedAt     DateTime
+  processedAt   DateTime @default(now())
+  details       String?
+
+  @@index([processedAt(sort: Desc)])
+  @@index([workshopId])
+}
