@@ -367,6 +367,28 @@ select:focus {
   flex-wrap: wrap;
 }
 
+.scanner-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.camera-select-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.camera-select-row select {
+  flex: 1;
+}
+
+.qr-viewport-wrap {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
 .qr-viewport {
   width: 100%;
   border-radius: 10px;
@@ -374,8 +396,200 @@ select:focus {
   background: #020617;
 }
 
+.qr-viewport video {
+  width: 100% !important;
+  height: auto !important;
+  display: block;
+  border-radius: 10px;
+}
+
 .qr-viewport.active {
   border: 2px solid var(--primary);
+}
+
+.scan-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.85rem;
+  background: rgba(15, 23, 42, 0.92);
+  border-top: 1px solid var(--border);
+  font-size: 0.8rem;
+  color: #93c5fd;
+}
+
+.scan-status-bar.paused {
+  color: #fcd34d;
+}
+
+.scan-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.25);
+}
+
+.scan-status-bar.paused .scan-pulse {
+  background: #f59e0b;
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.25);
+}
+
+/* Scan Result Pop-Up Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  animation: modalFadeIn 0.16s ease-out;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 480px;
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: 18px;
+  padding: 1.5rem;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  animation: modalPopIn 0.18s ease-out;
+}
+
+.modal-allowed {
+  border-color: var(--green);
+  box-shadow: 0 24px 60px rgba(34, 197, 94, 0.22);
+}
+
+.modal-already_used,
+.modal-invalid {
+  border-color: var(--red);
+  box-shadow: 0 24px 60px rgba(239, 68, 68, 0.25);
+}
+
+.modal-wrong_workshop {
+  border-color: var(--amber);
+  box-shadow: 0 24px 60px rgba(245, 158, 11, 0.22);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.modal-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-size: 1.5rem;
+  font-weight: 900;
+}
+
+.modal-icon-allowed {
+  background: var(--green-bg);
+  color: var(--green);
+  border: 1px solid rgba(34, 197, 94, 0.45);
+}
+
+.modal-icon-already_used,
+.modal-icon-invalid {
+  background: var(--red-bg);
+  color: var(--red);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+}
+
+.modal-icon-wrong_workshop {
+  background: var(--amber-bg);
+  color: var(--amber);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.modal-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  justify-content: flex-end;
+}
+
+.modal-title {
+  font-size: 1.45rem;
+  line-height: 1.2;
+}
+
+.modal-subtitle {
+  color: #cbd5e1;
+  font-size: 0.92rem;
+}
+
+.modal-student-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.modal-student-name strong {
+  display: block;
+  font-size: 1.25rem;
+  margin-top: 0.1rem;
+}
+
+.modal-student-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.modal-student-grid strong {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.9rem;
+}
+
+.modal-actions {
+  margin-top: 0.25rem;
+}
+
+.btn-lg {
+  width: 100%;
+  padding: 0.8rem 1.1rem;
+  font-size: 0.98rem;
+}
+
+@keyframes modalFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalPopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
 }
 
 .qr-placeholder {

@@ -36,8 +36,8 @@ export default function PassCard({ pass, onClose }) {
         <div className="qr-frame">
           <QRCodeSVG
             value={pass.token}
-            size={196}
-            level="M"
+            size={224}
+            level="L"
             includeMargin
             bgColor="#ffffff"
             fgColor="#0f172a"

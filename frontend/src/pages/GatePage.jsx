@@ -35,6 +35,38 @@ function formatTime(iso) {
   });
 }
 
+function playFeedbackTone(success) {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    if (success) {
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.setValueAtTime(1174.66, ctx.currentTime + 0.09);
+      gain.gain.setValueAtTime(0.14, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.25);
+    } else {
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(240, ctx.currentTime);
+      osc.frequency.setValueAtTime(180, ctx.currentTime + 0.14);
+      gain.gain.setValueAtTime(0.14, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.34);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.35);
+    }
+  } catch {
+    // ignore audio errors if blocked
+  }
+}
+
 export default function GatePage({ isOnline, onPendingCountChange }) {
   const initialConfig = loadGateConfig();
   const [gateId, setGateId] = useState(initialConfig.gateId || "Gate-A");
@@ -52,7 +84,25 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
 
   const [manualInput, setManualInput] = useState("");
   const [verdict, setVerdict] = useState(null);
+  const [showModal, setShowModal] = useState(false);
   const [processing, setProcessing] = useState(false);
+
+  const presentVerdict = useCallback((nextVerdict) => {
+    setVerdict(nextVerdict);
+    setShowModal(true);
+    playFeedbackTone(nextVerdict?.status === "ALLOWED");
+  }, []);
+
+  useEffect(() => {
+    if (!showModal) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape" || e.key === "Enter") {
+        setShowModal(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showModal]);
   const [refreshingRoster, setRefreshingRoster] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [rosterError, setRosterError] = useState("");
@@ -178,10 +228,13 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
       const cleanGateId = gateId.trim() || "Gate-A";
 
       if (!workshopId) {
-        setVerdict({
+        presentVerdict({
           status: "INVALID",
+          scanType: "INVALID PASS",
           title: "SELECT A WORKSHOP",
           subtitle: "Choose which workshop this gate is checking in for.",
+          scannedAt: new Date().toISOString(),
+          gateId: cleanGateId,
         });
         return;
       }
@@ -198,11 +251,14 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
         if (token) {
           const check = verifyPassTokenOffline(token, meta.publicKey);
           if (!check.valid) {
-            setVerdict({
+            presentVerdict({
               status: "INVALID",
+              scanType: "INVALID / FORGED QR",
               title: "INVALID / FORGED PASS",
               subtitle: check.error,
               mode: "LOCAL_CRYPTO",
+              scannedAt,
+              gateId: cleanGateId,
             });
             return;
           }
@@ -211,23 +267,31 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
 
           // Check workshop directly from signed payload even before roster lookup
           if (verifiedPayload.workshopId !== workshopId) {
-            setVerdict({
+            presentVerdict({
               status: "WRONG_WORKSHOP",
+              scanType: "WRONG WORKSHOP",
               title: "WRONG WORKSHOP",
               subtitle: `This pass is for ${findWorkshopName(verifiedPayload.workshopId)}.`,
               studentName: localPass?.studentName,
               rollNo: localPass?.rollNo,
+              department: localPass?.department,
               code: localPass?.code,
+              workshopName: findWorkshopName(verifiedPayload.workshopId),
+              scannedAt,
+              gateId: cleanGateId,
             });
             return;
           }
         } else if (rawCode) {
           cleanCode = normalizeShortCode(rawCode);
           if (cleanCode.length !== 8) {
-            setVerdict({
+            presentVerdict({
               status: "INVALID",
+              scanType: "INVALID CODE",
               title: "INVALID CODE FORMAT",
               subtitle: "Short code must be 8 characters (e.g. ABCD-2345).",
+              scannedAt,
+              gateId: cleanGateId,
             });
             return;
           }
@@ -237,28 +301,40 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
         // If found locally, check workshop & local used flag first
         if (localPass) {
           if (localPass.workshopId !== workshopId) {
-            setVerdict({
+            presentVerdict({
               status: "WRONG_WORKSHOP",
+              scanType: "WRONG WORKSHOP",
               title: "WRONG WORKSHOP",
               subtitle: `This pass is for ${findWorkshopName(localPass.workshopId)}.`,
               studentName: localPass.studentName,
               rollNo: localPass.rollNo,
+              department: localPass.department,
               code: localPass.code,
+              workshopName: findWorkshopName(localPass.workshopId),
+              scannedAt,
+              gateId: cleanGateId,
             });
             return;
           }
 
           if (localPass.usedAt) {
-            setVerdict({
+            presentVerdict({
               status: "ALREADY_USED",
-              title: "BLOCKED · ALREADY USED",
-              subtitle: `First checked in at ${formatTime(localPass.usedAt)} by ${
+              scanType: "DUPLICATE SCAN · BLOCKED",
+              title: "DUPLICATE SCAN — ALREADY USED",
+              subtitle: `First scanned at ${formatTime(localPass.usedAt)} by ${
                 localPass.usedByGate || "unknown gate"
               }.`,
               studentName: localPass.studentName,
               rollNo: localPass.rollNo,
+              department: localPass.department,
               code: localPass.code,
+              workshopName: findWorkshopName(localPass.workshopId),
+              usedAt: localPass.usedAt,
+              usedByGate: localPass.usedByGate,
               pendingSync: localPass.pendingSync,
+              scannedAt,
+              gateId: cleanGateId,
             });
             return;
           }
@@ -284,59 +360,84 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
             }
 
             if (serverRes.verdict === "ACCEPTED") {
-              setVerdict({
+              presentVerdict({
                 status: "ALLOWED",
-                title: "ENTRY ALLOWED",
+                scanType: "FIRST-TIME SCAN · VALID",
+                title: "VALID ENTRY — FIRST-TIME SCAN",
                 subtitle: "Verified & marked used on server.",
                 studentName: serverRes.pass?.studentName || localPass?.studentName,
                 rollNo: serverRes.pass?.rollNo || localPass?.rollNo,
+                department: serverRes.pass?.department || localPass?.department,
                 code: serverRes.pass?.code || localPass?.code,
+                workshopName:
+                  serverRes.pass?.workshopName || findWorkshopName(workshopId),
                 offline: false,
+                scannedAt,
+                gateId: cleanGateId,
               });
               return;
             }
 
             if (serverRes.verdict === "ALREADY_USED") {
-              setVerdict({
+              presentVerdict({
                 status: "ALREADY_USED",
-                title: "BLOCKED · ALREADY USED",
-                subtitle: `Used at ${formatTime(serverRes.usedAt)} by ${
+                scanType: "DUPLICATE SCAN · BLOCKED",
+                title: "DUPLICATE SCAN — ALREADY USED",
+                subtitle: `First scanned at ${formatTime(serverRes.usedAt)} by ${
                   serverRes.usedByGate || "another gate"
                 }.`,
                 studentName: serverRes.pass?.studentName || localPass?.studentName,
                 rollNo: serverRes.pass?.rollNo || localPass?.rollNo,
+                department: serverRes.pass?.department || localPass?.department,
                 code: serverRes.pass?.code || localPass?.code,
+                workshopName:
+                  serverRes.pass?.workshopName || findWorkshopName(workshopId),
+                usedAt: serverRes.usedAt,
+                usedByGate: serverRes.usedByGate,
+                scannedAt,
+                gateId: cleanGateId,
               });
               return;
             }
 
             if (serverRes.verdict === "WRONG_WORKSHOP") {
-              setVerdict({
+              presentVerdict({
                 status: "WRONG_WORKSHOP",
+                scanType: "WRONG WORKSHOP",
                 title: "WRONG WORKSHOP",
                 subtitle: serverRes.message,
                 studentName: serverRes.pass?.studentName,
                 rollNo: serverRes.pass?.rollNo,
+                department: serverRes.pass?.department,
                 code: serverRes.pass?.code,
+                workshopName: serverRes.pass?.workshopName,
+                scannedAt,
+                gateId: cleanGateId,
               });
               return;
             }
 
-            setVerdict({
+            presentVerdict({
               status: "INVALID",
+              scanType: "INVALID PASS",
               title: "INVALID PASS",
               subtitle: serverRes.message || "Pass rejected by server.",
+              scannedAt,
+              gateId: cleanGateId,
             });
             return;
           } catch (networkErr) {
             // Only fall back to offline mode on network/timeout/5xx errors
             const status = networkErr?.response?.status;
             if (status && status >= 400 && status < 500) {
-              setVerdict({
+              presentVerdict({
                 status: "INVALID",
+                scanType: "INVALID PASS",
                 title: "INVALID PASS",
                 subtitle:
                   networkErr.response?.data?.message || "Server rejected request.",
+                scannedAt,
+                gateId: cleanGateId,
               });
               return;
             }
@@ -363,12 +464,15 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
             await upsertPassInLocalCache(syntheticPass);
             localPass = syntheticPass;
           } else {
-            setVerdict({
+            presentVerdict({
               status: "INVALID",
+              scanType: "NOT FOUND IN ROSTER",
               title: "PASS NOT IN CACHED ROSTER",
               subtitle:
                 "Pass not found in local IndexedDB roster. Refresh roster when online.",
               offline: true,
+              scannedAt,
+              gateId: cleanGateId,
             });
             return;
           }
@@ -394,20 +498,34 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
         await enqueueOfflineCheckIn(event);
         await loadLocalState();
 
-        setVerdict({
+        presentVerdict({
           status: "ALLOWED",
-          title: "ENTRY ALLOWED",
+          scanType: "FIRST-TIME SCAN · VALID (OFFLINE)",
+          title: "VALID ENTRY — FIRST-TIME SCAN",
           subtitle: "Saved locally in IndexedDB — will sync automatically when online.",
           studentName: localPass.studentName,
           rollNo: localPass.rollNo,
+          department: localPass.department,
           code: localPass.code,
+          workshopName: findWorkshopName(workshopId),
           offline: true,
+          scannedAt,
+          gateId: cleanGateId,
         });
       } finally {
         setProcessing(false);
       }
     },
-    [processing, gateId, workshopId, meta.publicKey, meta.workshops, isOnline, loadLocalState]
+    [
+      processing,
+      gateId,
+      workshopId,
+      meta.publicKey,
+      meta.workshops,
+      isOnline,
+      loadLocalState,
+      presentVerdict,
+    ]
   );
 
   const handleManualSubmit = async (e) => {
@@ -510,7 +628,11 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
       <div className="gate-columns">
         {/* Left: Scanner + Manual Entry */}
         <section className="panel">
-          <QrScanner onScan={handleQrScan} disabled={processing} />
+          <QrScanner
+            onScan={handleQrScan}
+            disabled={processing}
+            paused={showModal}
+          />
 
           <div className="divider">
             <span>OR MANUAL FALLBACK</span>
@@ -666,6 +788,107 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
           )}
         </section>
       </div>
+
+      {/* Scan Result Pop-Up Modal */}
+      {showModal && verdict && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setShowModal(false)}
+        >
+          <div
+            className={`modal-card modal-${verdict.status.toLowerCase()}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div className={`modal-icon modal-icon-${verdict.status.toLowerCase()}`}>
+                {verdict.status === "ALLOWED"
+                  ? "✓"
+                  : verdict.status === "WRONG_WORKSHOP"
+                  ? "!"
+                  : "✕"}
+              </div>
+              <div className="modal-badges">
+                <span
+                  className={`pill ${
+                    verdict.status === "ALLOWED"
+                      ? "pill-valid"
+                      : verdict.status === "WRONG_WORKSHOP"
+                      ? "pill-offline"
+                      : "pill-conflict"
+                  }`}
+                >
+                  {verdict.scanType || verdict.status.replace("_", " ")}
+                </span>
+                {verdict.offline && (
+                  <span className="pill pill-offline">OFFLINE · PENDING SYNC</span>
+                )}
+              </div>
+            </div>
+
+            <h2 className="modal-title">{verdict.title}</h2>
+            <p className="modal-subtitle">{verdict.subtitle}</p>
+
+            {(verdict.studentName || verdict.rollNo || verdict.code) && (
+              <div className="modal-student-box">
+                <div className="modal-student-name">
+                  <span className="detail-label">Student Name</span>
+                  <strong>{verdict.studentName || "Unknown"}</strong>
+                </div>
+                <div className="modal-student-grid">
+                  {verdict.rollNo && (
+                    <div>
+                      <span className="detail-label">Roll No</span>
+                      <strong>
+                        {verdict.rollNo}
+                        {verdict.department ? ` · ${verdict.department}` : ""}
+                      </strong>
+                    </div>
+                  )}
+                  {verdict.code && (
+                    <div>
+                      <span className="detail-label">Pass Code</span>
+                      <strong className="code-badge">
+                        {formatShortCode(verdict.code)}
+                      </strong>
+                    </div>
+                  )}
+                  {verdict.workshopName && (
+                    <div>
+                      <span className="detail-label">Workshop</span>
+                      <strong>{verdict.workshopName}</strong>
+                    </div>
+                  )}
+                  <div>
+                    <span className="detail-label">Scan Status</span>
+                    <strong>
+                      {verdict.status === "ALLOWED"
+                        ? "First-Time Valid Scan"
+                        : verdict.status === "ALREADY_USED"
+                        ? "Duplicate Scan (Blocked)"
+                        : verdict.status === "WRONG_WORKSHOP"
+                        ? "Wrong Workshop"
+                        : "Invalid Pass"}
+                    </strong>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-lg"
+                onClick={() => setShowModal(false)}
+                autoFocus
+              >
+                Scan Next Student
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
