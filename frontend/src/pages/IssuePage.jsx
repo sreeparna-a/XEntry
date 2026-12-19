@@ -106,12 +106,13 @@ export default function IssuePage({ isOnline }) {
       setEmail("");
       await loadData();
     } catch (err) {
-      setError(
-        err?.response?.data?.message || "Failed to issue pass. Check server connection."
-      );
-      if (err?.response?.status === 409) {
+      const errData = err?.response?.data;
+      const errMsg =
+        errData?.message || "Failed to issue pass. Check server connection.";
+      if (errData?.code === "WORKSHOP_FULL") {
         await loadData();
       }
+      setError(errMsg);
     } finally {
       setSubmitting(false);
     }

@@ -300,7 +300,8 @@ router.post("/passes", async (req, res, next) => {
     }
 
     const { name, rollNo, email, department, workshopId } = parsed.data;
-    const normalizedRoll = rollNo.toUpperCase();
+    const normalizedRoll = rollNo.trim().toUpperCase();
+    const normalizedEmail = email.trim().toLowerCase();
 
     const result = await prisma.$transaction(async (tx) => {
       // Lock the workshop row so concurrent requests cannot exceed seat capacity
@@ -323,34 +324,58 @@ router.post("/passes", async (req, res, next) => {
         };
       }
 
-      // Check if this student already has a pass for this workshop before enforcing capacity
-      const existingStudent = await tx.student.findUnique({
-        where: { rollNo: normalizedRoll },
+      // Enforce unique roll number and unique email across all passes/students
+      const conflictingStudents = await tx.student.findMany({
+        where: {
+          OR: [
+            { rollNo: { equals: normalizedRoll, mode: "insensitive" } },
+            { email: { equals: normalizedEmail, mode: "insensitive" } },
+          ],
+        },
+        select: { id: true, rollNo: true, email: true },
       });
 
-      if (existingStudent) {
-        const existingPass = await tx.pass.findUnique({
-          where: {
-            studentId_workshopId: {
-              studentId: existingStudent.id,
-              workshopId: workshop.id,
-            },
-          },
-          include: { student: true, workshop: true },
-        });
+      const rollExists = conflictingStudents.some(
+        (s) => s.rollNo.trim().toUpperCase() === normalizedRoll
+      );
+      const emailExists = conflictingStudents.some(
+        (s) => s.email.trim().toLowerCase() === normalizedEmail
+      );
 
-        if (existingPass) {
-          return {
-            status: 200,
-            created: false,
-            body: {
-              success: true,
-              alreadyIssued: true,
-              message: "Pass already issued for this student & workshop",
-              pass: serializePass(existingPass),
-            },
-          };
-        }
+      if (rollExists && emailExists) {
+        return {
+          status: 409,
+          created: false,
+          body: {
+            success: false,
+            code: "DUPLICATE_ROLL_AND_EMAIL",
+            message: `Roll number ${normalizedRoll} and email ${normalizedEmail} are already registered for a pass.`,
+          },
+        };
+      }
+
+      if (rollExists) {
+        return {
+          status: 409,
+          created: false,
+          body: {
+            success: false,
+            code: "DUPLICATE_ROLL_NO",
+            message: `Roll number ${normalizedRoll} is already registered for a pass.`,
+          },
+        };
+      }
+
+      if (emailExists) {
+        return {
+          status: 409,
+          created: false,
+          body: {
+            success: false,
+            code: "DUPLICATE_EMAIL",
+            message: `Email ${normalizedEmail} is already registered for a pass.`,
+          },
+        };
       }
 
       const issuedCount = await tx.pass.count({
@@ -371,17 +396,11 @@ router.post("/passes", async (req, res, next) => {
         };
       }
 
-      const student = await tx.student.upsert({
-        where: { rollNo: normalizedRoll },
-        update: {
-          name,
-          email,
-          ...(department ? { department } : {}),
-        },
-        create: {
+      const student = await tx.student.create({
+        data: {
           rollNo: normalizedRoll,
           name,
-          email,
+          email: normalizedEmail,
           department: department || null,
         },
       });
@@ -422,6 +441,25 @@ router.post("/passes", async (req, res, next) => {
 
     res.status(result.status).json(result.body);
   } catch (err) {
+    if (err?.code === "P2002") {
+      const target = Array.isArray(err.meta?.target)
+        ? err.meta.target.join(",")
+        : String(err.meta?.target || "");
+      if (target.includes("rollNo")) {
+        return res.status(409).json({
+          success: false,
+          code: "DUPLICATE_ROLL_NO",
+          message: "This roll number is already registered for a pass.",
+        });
+      }
+      if (target.includes("email")) {
+        return res.status(409).json({
+          success: false,
+          code: "DUPLICATE_EMAIL",
+          message: "This email is already registered for a pass.",
+        });
+      }
+    }
     next(err);
   }
 });

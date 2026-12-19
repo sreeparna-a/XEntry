@@ -24,7 +24,7 @@ model Student {
   id         String   @id @default(cuid())
   rollNo     String   @unique
   name       String
-  email      String
+  email      String   @unique
   department String?
   createdAt  DateTime @default(now())
 
