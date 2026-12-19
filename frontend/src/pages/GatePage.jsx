@@ -475,10 +475,6 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
 
         <div className="roster-meta">
           <div className="meta-chip">
-            <span>Cached Roster</span>
-            <strong>{meta.passCount} passes</strong>
-          </div>
-          <div className="meta-chip">
             <span>Public Key</span>
             <strong>{meta.publicKey ? "Loaded (Ed25519)" : "Missing"}</strong>
           </div>
