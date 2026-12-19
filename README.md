@@ -168,8 +168,8 @@ To keep offline caches warm without overwhelming the database:
   - Caches `{ publicKey, generatedAt, workshops, passes }` in memory for **30 seconds** (`ROSTER_CACHE_TTL_MS`), with a **5-second** minimum requery cooldown (`MIN_ROSTER_REQUERY_MS`) during bursts of check-ins.
   - Concurrent cold/stale requests share a single in-flight database promise (`rosterInFlight`).
   - Computes a deterministic weak SHA-256 `ETag` (excluding `generatedAt`). Clients send `If-None-Match` and receive **`304 Not Modified`** (0 bytes, no IndexedDB rewrite) when nothing has changed.
-- **Monotonic Merge Rule (`frontend/src/lib/db.js`)**:
-  - When merging a server roster into IndexedDB, a pass is considered used if **either** the server OR local IndexedDB says it is used (`serverPass.usedAt || localPass?.usedAt`). A locally scanned pass is never accidentally reset to unused before its sync completes.
+- **IndexedDB Merge & Pruning Rule (`frontend/src/lib/db.js`)**:
+  - When merging a server roster into IndexedDB, local `usedAt` state is preserved while an offline check-in is still `pendingSync: true` (so unsynced scans are never lost). Otherwise, the server snapshot is treated as authoritative, and any passes deleted on the server are automatically pruned from IndexedDB.
 
 ---
 
@@ -189,22 +189,22 @@ When connectivity returns (or the user clicks **Sync Queue**), `POST /api/sync` 
 
 ### Top Navigation Bar (`App.jsx`)
 - **Navigation**: Switch between `Gate Scanner` (shows a live badge count of pending offline check-ins), `Issue Passes`, and `Dashboard`.
-- **Network Pill**: Displays `Online`, `Offline`, or `Offline (Simulated)`.
-- **Simulate Offline Toggle**: One-click button to simulate an auditorium Wi-Fi outage for testing/demos without disconnecting your computer's actual internet.
+- **Network Pill**: Displays real-time browser connectivity (`Online` or `Offline`).
 
 ### 1. Gate Scanner (`/gate`)
 - **Gate Config Bar**: Select the active workshop for this door, set a custom Gate ID (e.g., `Gate-A`, `Gate-B`, persisted in `localStorage`), view Ed25519 public key status and last auto-refresh time, manually **Refresh Roster**, or **Sync Queue**.
-- **Full-Frame Camera QR Scanner (`QrScanner.jsx`)**:
-  - Uses `html5-qrcode` with native `BarcodeDetector` when supported and 1280×720 HD video constraints.
-  - Scans anywhere in the camera frame (no rigid alignment box), supports multi-camera switching (prefers rear camera on phones), 2-second duplicate-frame debounce, and **Scan Image** upload for screenshots.
+- **QR Scanner (`QrScanner.jsx`)**:
+  - Uses hardware-accelerated native `BarcodeDetector` when supported, backed by **ZXing-C++ WebAssembly (`zxing-wasm`)** precached in the PWA for 100% offline decoding.
+  - Scans anywhere in the camera frame at any angle (with rotation, perspective, inverted-screen, denoise, center-crop, and mirrored-webcam handling) and draws a live green corner-highlight overlay on detection.
+  - Supports continuous autofocus, tap-to-refocus, multi-camera switching (prefers rear camera on phones), flashlight (torch) toggle and zoom slider when supported by hardware, 1.5-second duplicate-frame debounce, and **Scan Image** upload for screenshots.
 - **Manual Fallback**: Enter an 8-character short code (`XXXX-XXXX`) or paste a full signed QR token.
 - **Verdict Panel & Pop-Up Modal**: Color-coded verdicts (`ALLOWED`, `ALREADY_USED`, `WRONG_WORKSHOP`, `INVALID`) showing student details, online/offline status, and conflict info.
 - **Offline Queue & Sync History**: Live list of IndexedDB-queued scans awaiting sync and the latest 20 synced outcomes.
 
 ### 2. Issue Passes (`/issue`)
-- **Issue Form**: Select a workshop (shows `issued/capacity` and automatically disables the form if `FULL`), enter Student Full Name, Roll Number, Department, and Email.
-- **Pass Card (`PassCard.jsx`)**: Displays the generated QR code (`qrcode.react`), formatted short code, student/workshop details, **Copy Short Code**, **Copy QR Token**, and **Print Pass** (`window.print()` with `.no-print` styling).
-- **Issued Passes Directory**: Filter by workshop or search by student name, roll number, or short code; click any row to inspect or reprint its QR pass.
+- **Issue Form**: Workshop selector is placed at the top (shows `issued/capacity` and `— FULL` when full). When a full workshop is selected, a **Workshop Seats Full** alert appears and the student inputs & submit button are disabled. Otherwise, enter Student Full Name, Roll Number, Department, and Email to issue a signed pass.
+- **Pass Card (`PassCard.jsx`)**: Displays a high-contrast SVG QR code (`qrcode.react`, `240px`, error correction level `M`), formatted short code, student/workshop details, **Copy Short Code**, **Copy QR Token**, and **Print Pass** (`window.print()` with `.no-print` styling).
+- **Issued Passes Directory**: Filter by workshop (with `(Full)` / `Seats Full` indicators) or search by student name, roll number, or short code; click any row to inspect or reprint its QR pass.
 
 ### 3. Dashboard (`/dashboard`)
 - **Selected Workshop KPIs**: Total Passes Issued (vs capacity), Total Checked In, Remaining Pending, and Duplicate Attempts Blocked.
@@ -218,8 +218,8 @@ When connectivity returns (or the user clicks **Sync Queue**), `POST /api/sync` 
 | Layer | Technologies |
 | --- | --- |
 | **Frontend** | React 19, Vite 7, React Router 7, Axios |
-| **PWA & Offline Storage** | `vite-plugin-pwa` (Workbox), IndexedDB (`idb`), `BroadcastChannel` |
-| **QR Generation & Scanning** | `qrcode.react` (SVG QR), `html5-qrcode` (camera & image file decoding) |
+| **PWA & Offline Storage** | `vite-plugin-pwa` (Workbox, precaching JS/CSS/HTML/WASM), IndexedDB (`idb`), `BroadcastChannel` |
+| **QR Generation & Scanning** | `qrcode.react` (SVG QR, level M), `zxing-wasm` (ZXing-C++ WebAssembly) + native `BarcodeDetector` |
 | **Cryptography** | `tweetnacl` + `tweetnacl-util` (Ed25519 detached signatures) |
 | **Backend** | Node.js (ES Modules), Express 5, Zod 4, CORS, dotenv |
 | **Database & ORM** | PostgreSQL (Neon), Prisma 6 |
@@ -254,17 +254,17 @@ XEntry/
     ├── src/
     │   ├── components/
     │   │   ├── PassCard.jsx       # Printable QR pass card with copy actions
-    │   │   └── QrScanner.jsx      # Full-frame camera & image-upload QR scanner
+    │   │   └── QrScanner.jsx      # Dual-engine (BarcodeDetector + zxing-wasm) QR scanner
     │   ├── lib/
     │   │   ├── crypto.js          # Offline Ed25519 verification & short code formatting
-    │   │   ├── db.js              # IndexedDB wrapper (monotonic roster merge, queue, history)
+    │   │   ├── db.js              # IndexedDB wrapper (roster sync/pruning, queue, history)
     │   │   └── offlineSync.js     # 60s background sync, ETag handling, cross-tab lock/broadcast
     │   ├── pages/
     │   │   ├── GatePage.jsx       # Gate check-in desk (3-step online/offline pipeline)
     │   │   ├── IssuePage.jsx      # Pass issuance desk & searchable pass directory
     │   │   └── DashboardPage.jsx  # Real-time attendance KPIs & audit log
     │   ├── api.js                 # Axios client for all backend endpoints
-    │   ├── App.jsx                # Router, topbar, Simulate Offline toggle, background sync loop
+    │   ├── App.jsx                # Router, topbar, network status pill, background sync loop
     │   ├── index.css              # Styling & print rules
     │   └── main.jsx               # React entry point & PWA service worker registration
     ├── index.html
@@ -404,10 +404,14 @@ Open `http://localhost:5173` in your browser. It automatically redirects to `/ga
    - Switch the Gate Scanner's Active Workshop to *Cybersecurity & Live CTF* and scan a pass issued for *AI & LLM Engineering* → Rejected with **WRONG WORKSHOP** showing the student's actual workshop and hall.
 4. **Offline Check-In & Automatic Reconnect Sync**:
    - On **Gate Scanner**, verify `Public Key: Loaded (Ed25519)`.
-   - Click **Simulate Offline** in the top bar.
+   - Go offline via browser DevTools (**Network → Offline**) or by disconnecting Wi-Fi (the top bar pill switches to `Offline`).
    - Check in an unused pass (via camera, image upload, QR token, or short code) → Admitted with **OFFLINE · PENDING SYNC** badge and added to the **Pending Offline Queue**.
    - Scan the same pass a second time while still offline → Immediately blocked locally as **DUPLICATE SCAN — ALREADY USED**.
-   - Click **Reconnect Wi-Fi** → Pending queue automatically syncs to `POST /api/sync`, clears out, and appears under **Recent Sync Results** and the **Dashboard** audit log with `OFFLINE_SYNC` badges.
+   - Restore connectivity → Pending queue automatically syncs to `POST /api/sync`, clears out, and appears under **Recent Sync Results** and the **Dashboard** audit log with `OFFLINE_SYNC` badges.
+5. **Workshop Capacity Enforcement**:
+   - On **Issue Passes**, select a workshop whose issued count equals its capacity (`— FULL`).
+   - The **Workshop Seats Full** alert is displayed and the student form & submit button are disabled.
+   - Any direct `POST /api/passes` request for a new student to a full workshop is rejected with `409 Conflict` (`WORKSHOP_FULL`).
 
 ---
 
