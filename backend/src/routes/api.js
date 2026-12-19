@@ -199,36 +199,57 @@ function serializePass(pass) {
 // GET /api/workshops
 router.get("/workshops", async (req, res, next) => {
   try {
-    const [workshops, issuedCounts, checkedInCounts] = await Promise.all([
-      prisma.workshop.findMany({
-        orderBy: { startsAt: "asc" },
-      }),
-      prisma.pass.groupBy({
-        by: ["workshopId"],
-        _count: { _all: true },
-      }),
-      prisma.pass.groupBy({
-        by: ["workshopId"],
-        where: { usedAt: { not: null } },
-        _count: { _all: true },
-      }),
-    ]);
+    const [workshops, issuedCounts, checkedInCounts, duplicateBlockedCounts] =
+      await Promise.all([
+        prisma.workshop.findMany({
+          orderBy: { startsAt: "asc" },
+        }),
+        prisma.pass.groupBy({
+          by: ["workshopId"],
+          _count: { _all: true },
+        }),
+        prisma.pass.groupBy({
+          by: ["workshopId"],
+          where: { usedAt: { not: null } },
+          _count: { _all: true },
+        }),
+        prisma.checkInLog.groupBy({
+          by: ["workshopId"],
+          where: {
+            verdict: "ALREADY_USED",
+            workshopId: { not: null },
+          },
+          _count: { _all: true },
+        }),
+      ]);
 
     const issuedMap = new Map(issuedCounts.map((r) => [r.workshopId, r._count._all]));
     const checkedInMap = new Map(
       checkedInCounts.map((r) => [r.workshopId, r._count._all])
     );
+    const duplicateBlockedMap = new Map(
+      duplicateBlockedCounts.map((r) => [r.workshopId, r._count._all])
+    );
 
-    const data = workshops.map((w) => ({
-      id: w.id,
-      slug: w.slug,
-      name: w.name,
-      room: w.room,
-      startsAt: w.startsAt,
-      capacity: w.capacity,
-      issuedCount: issuedMap.get(w.id) || 0,
-      checkedInCount: checkedInMap.get(w.id) || 0,
-    }));
+    const data = workshops.map((w) => {
+      const issuedCount = issuedMap.get(w.id) || 0;
+      const checkedInCount = checkedInMap.get(w.id) || 0;
+      const remainingCount = Math.max(0, issuedCount - checkedInCount);
+      const duplicateBlockedCount = duplicateBlockedMap.get(w.id) || 0;
+
+      return {
+        id: w.id,
+        slug: w.slug,
+        name: w.name,
+        room: w.room,
+        startsAt: w.startsAt,
+        capacity: w.capacity,
+        issuedCount,
+        checkedInCount,
+        remainingCount,
+        duplicateBlockedCount,
+      };
+    });
 
     res.json({ workshops: data });
   } catch (err) {
@@ -554,6 +575,7 @@ router.post("/checkin", async (req, res, next) => {
 
     await prisma.checkInLog.create({
       data: {
+        clientEventId: clientEventId || null,
         passId: pass.id,
         passCode: pass.code,
         studentName: pass.student.name,
@@ -754,7 +776,13 @@ router.post("/sync", async (req, res, next) => {
 router.get("/logs", async (req, res, next) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 50, 200);
+    const { workshopId } = req.query;
+    const where = {};
+    if (workshopId && typeof workshopId === "string" && workshopId !== "all") {
+      where.workshopId = workshopId;
+    }
     const logs = await prisma.checkInLog.findMany({
+      where,
       orderBy: { processedAt: "desc" },
       take: limit,
     });

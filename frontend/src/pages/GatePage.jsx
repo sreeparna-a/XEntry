@@ -307,6 +307,40 @@ export default function GatePage({ isOnline, onPendingCountChange }) {
               scannedAt,
               gateId: cleanGateId,
             });
+
+            // Record the blocked duplicate attempt on the server (or queue offline for sync)
+            const duplicateEvent = {
+              clientEventId: uuidv4(),
+              passId: localPass.id,
+              code: localPass.code,
+              studentName: localPass.studentName,
+              rollNo: localPass.rollNo,
+              workshopId,
+              gateId: cleanGateId,
+              scannedAt,
+            };
+
+            if (isOnline && !localPass.pendingSync) {
+              try {
+                await submitCheckIn({
+                  ...(token ? { token } : {}),
+                  ...(cleanCode ? { code: cleanCode } : {}),
+                  passId: localPass.id,
+                  gateId: cleanGateId,
+                  workshopId,
+                  scannedAt,
+                  clientEventId: duplicateEvent.clientEventId,
+                });
+              } catch {
+                await enqueueOfflineCheckIn(duplicateEvent);
+                notifyLocalCacheChanged("DUPLICATE_OFFLINE");
+                await loadLocalState();
+              }
+            } else {
+              await enqueueOfflineCheckIn(duplicateEvent);
+              notifyLocalCacheChanged("DUPLICATE_OFFLINE");
+              await loadLocalState();
+            }
             return;
           }
         }

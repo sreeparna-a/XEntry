@@ -1,20 +1,39 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchLogs, fetchWorkshops } from "../api";
 import { formatShortCode } from "../lib/crypto";
 
 export default function DashboardPage({ isOnline }) {
   const [workshops, setWorkshops] = useState([]);
+  const [selectedWorkshopId, setSelectedWorkshopId] = useState("");
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [logsLoading, setLogsLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const loadDashboard = useCallback(async () => {
+  const selectedWorkshopIdRef = useRef(selectedWorkshopId);
+  selectedWorkshopIdRef.current = selectedWorkshopId;
+
+  const loadDashboard = useCallback(async (overrideWorkshopId = null) => {
     setLoading(true);
     setError("");
     try {
-      const [ws, ls] = await Promise.all([fetchWorkshops(), fetchLogs(60)]);
+      const ws = await fetchWorkshops();
       setWorkshops(ws);
-      setLogs(ls);
+
+      const candidateId =
+        overrideWorkshopId || selectedWorkshopIdRef.current || ws[0]?.id || "";
+      const resolvedId = ws.some((w) => w.id === candidateId)
+        ? candidateId
+        : ws[0]?.id || "";
+
+      setSelectedWorkshopId(resolvedId);
+
+      if (resolvedId) {
+        const ls = await fetchLogs(60, resolvedId);
+        setLogs(ls);
+      } else {
+        setLogs([]);
+      }
     } catch (err) {
       setError(
         err?.response?.data?.message ||
@@ -31,9 +50,36 @@ export default function DashboardPage({ isOnline }) {
     }
   }, [isOnline, loadDashboard]);
 
-  const totalIssued = workshops.reduce((acc, w) => acc + w.issuedCount, 0);
-  const totalCheckedIn = workshops.reduce((acc, w) => acc + w.checkedInCount, 0);
-  const conflictCount = logs.filter((l) => l.verdict === "ALREADY_USED").length;
+  const handleSelectWorkshop = useCallback(
+    async (nextWorkshopId) => {
+      if (!nextWorkshopId || nextWorkshopId === selectedWorkshopId) return;
+      setSelectedWorkshopId(nextWorkshopId);
+      if (!isOnline) return;
+      setLogsLoading(true);
+      setError("");
+      try {
+        const ls = await fetchLogs(60, nextWorkshopId);
+        setLogs(ls);
+      } catch (err) {
+        setError(
+          err?.response?.data?.message ||
+            "Could not load check-in logs for selected workshop."
+        );
+      } finally {
+        setLogsLoading(false);
+      }
+    },
+    [isOnline, selectedWorkshopId]
+  );
+
+  const selectedWorkshop =
+    workshops.find((w) => w.id === selectedWorkshopId) || workshops[0] || null;
+
+  const issuedCount = selectedWorkshop?.issuedCount ?? 0;
+  const checkedInCount = selectedWorkshop?.checkedInCount ?? 0;
+  const remainingPending =
+    selectedWorkshop?.remainingCount ?? Math.max(0, issuedCount - checkedInCount);
+  const duplicateBlockedCount = selectedWorkshop?.duplicateBlockedCount ?? 0;
 
   return (
     <div className="page-grid">
@@ -41,49 +87,93 @@ export default function DashboardPage({ isOnline }) {
         <div>
           <h2>Fest Check-In Overview</h2>
           <p className="muted-sm">
-            Real-time attendance across all 4 technical workshops & gate audit log.
+            Real-time workshop-wise attendance & gate audit log.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={loadDashboard}
-          disabled={!isOnline || loading}
-        >
-          {loading ? "Refreshing..." : "Refresh Dashboard"}
-        </button>
+        <div className="dashboard-controls">
+          <div className="dashboard-workshop-select">
+            <label htmlFor="dashboard-workshop">Workshop</label>
+            <select
+              id="dashboard-workshop"
+              value={selectedWorkshop?.id || ""}
+              onChange={(e) => handleSelectWorkshop(e.target.value)}
+              disabled={workshops.length === 0 || loading}
+            >
+              {workshops.length === 0 && (
+                <option value="">Loading workshops...</option>
+              )}
+              {workshops.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name} ({w.room})
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => loadDashboard(selectedWorkshop?.id || null)}
+            disabled={!isOnline || loading}
+          >
+            {loading ? "Refreshing..." : "Refresh Dashboard"}
+          </button>
+        </div>
       </div>
 
       {error && <div className="inline-error">{error}</div>}
 
-      {/* Top KPIs */}
+      {/* Selected Workshop KPIs */}
+      {selectedWorkshop && (
+        <div className="selected-workshop-banner">
+          <span className="eyebrow">SELECTED WORKSHOP METRICS</span>
+          <div className="selected-workshop-title">
+            <strong>{selectedWorkshop.name}</strong>
+            <span className="muted-sm">
+              {selectedWorkshop.room} · Capacity {selectedWorkshop.capacity}
+            </span>
+          </div>
+        </div>
+      )}
+
       <div className="kpi-grid">
         <div className="panel kpi-card">
           <span className="detail-label">Total Passes Issued</span>
-          <strong className="kpi-value">{totalIssued}</strong>
+          <strong className="kpi-value">{issuedCount}</strong>
         </div>
         <div className="panel kpi-card">
           <span className="detail-label">Total Checked In</span>
-          <strong className="kpi-value text-green">{totalCheckedIn}</strong>
+          <strong className="kpi-value text-green">{checkedInCount}</strong>
         </div>
         <div className="panel kpi-card">
           <span className="detail-label">Remaining Pending</span>
-          <strong className="kpi-value">{Math.max(0, totalIssued - totalCheckedIn)}</strong>
+          <strong className="kpi-value">{remainingPending}</strong>
         </div>
         <div className="panel kpi-card">
           <span className="detail-label">Duplicate Attempts Blocked</span>
-          <strong className="kpi-value text-red">{conflictCount}</strong>
+          <strong className="kpi-value text-red">{duplicateBlockedCount}</strong>
         </div>
       </div>
 
-      {/* 4 Workshop Cards */}
+      {/* Workshop-wise Breakdown Cards */}
       <div className="workshop-grid">
         {workshops.map((w) => {
           const pct = w.issuedCount
             ? Math.round((w.checkedInCount / w.issuedCount) * 100)
             : 0;
+          const remaining =
+            w.remainingCount ?? Math.max(0, w.issuedCount - w.checkedInCount);
+          const duplicates = w.duplicateBlockedCount ?? 0;
+          const isSelected = w.id === selectedWorkshop?.id;
+
           return (
-            <div key={w.id} className="panel workshop-card">
+            <button
+              key={w.id}
+              type="button"
+              className={`panel workshop-card workshop-card-btn ${
+                isSelected ? "workshop-card-active" : ""
+              }`}
+              onClick={() => handleSelectWorkshop(w.id)}
+            >
               <div className="workshop-top">
                 <div>
                   <h3>{w.name}</h3>
@@ -94,15 +184,29 @@ export default function DashboardPage({ isOnline }) {
               <div className="progress-track">
                 <div className="progress-fill" style={{ width: `${pct}%` }} />
               </div>
-              <div className="workshop-stats">
-                <span>
-                  Checked In: <strong>{w.checkedInCount}</strong>
-                </span>
-                <span>
-                  Issued: <strong>{w.issuedCount}</strong> / {w.capacity}
-                </span>
+              <div className="workshop-kpi-grid">
+                <div className="workshop-kpi-item">
+                  <span className="detail-label">Passes Issued</span>
+                  <strong>
+                    {w.issuedCount} <span className="muted-sm">/ {w.capacity}</span>
+                  </strong>
+                </div>
+                <div className="workshop-kpi-item">
+                  <span className="detail-label">Checked In</span>
+                  <strong className="text-green">{w.checkedInCount}</strong>
+                </div>
+                <div className="workshop-kpi-item">
+                  <span className="detail-label">Remaining Pending</span>
+                  <strong>{remaining}</strong>
+                </div>
+                <div className="workshop-kpi-item">
+                  <span className="detail-label">Duplicates Blocked</span>
+                  <strong className={duplicates > 0 ? "text-red" : ""}>
+                    {duplicates}
+                  </strong>
+                </div>
               </div>
-            </div>
+            </button>
           );
         })}
       </div>
@@ -110,8 +214,13 @@ export default function DashboardPage({ isOnline }) {
       {/* Audit Log */}
       <section className="panel">
         <div className="section-head">
-          <h3>Gate Check-In & Sync Audit Log</h3>
-          <span className="muted-sm">Latest {logs.length} events</span>
+          <h3>
+            Gate Check-In & Sync Audit Log
+            {selectedWorkshop ? ` — ${selectedWorkshop.name}` : ""}
+          </h3>
+          <span className="muted-sm">
+            {logsLoading ? "Loading..." : `Latest ${logs.length} events`}
+          </span>
         </div>
 
         <div className="table-wrap">
@@ -130,7 +239,7 @@ export default function DashboardPage({ isOnline }) {
               {logs.length === 0 ? (
                 <tr>
                   <td colSpan="6" className="muted-sm center-cell">
-                    No check-in events recorded yet.
+                    No check-in events recorded for this workshop yet.
                   </td>
                 </tr>
               ) : (

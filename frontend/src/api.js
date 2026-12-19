@@ -78,8 +78,12 @@ export const syncOfflineEvents = async ({ gateId, events }) => {
   return data;
 };
 
-export const fetchLogs = async (limit = 50) => {
-  const { data } = await api.get("/api/logs", { params: { limit } });
+export const fetchLogs = async (limit = 50, workshopId = null) => {
+  const params = { limit };
+  if (workshopId && workshopId !== "all") {
+    params.workshopId = workshopId;
+  }
+  const { data } = await api.get("/api/logs", { params });
   return data.logs;
 };
 
