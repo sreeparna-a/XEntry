@@ -2,7 +2,7 @@
 
 **XEntry** is an offline-first, cryptographically verified event pass issuance and gate check-in system built for high-traffic college fests and technical workshops.
 
-It lets organizers issue **Ed25519-signed QR passes** (with 8-character human-readable fallback codes), enforce strict workshop seat capacities, and scan students into auditoriums **even when hall Wi-Fi drops completely** — automatically syncing queued check-ins and resolving multi-gate conflicts once connectivity returns.
+It lets organizers issue **Ed25519-signed QR passes** (with 8-character human-readable fallback codes) and scan students into auditoriums **even when hall Wi-Fi drops completely** — automatically syncing queued check-ins and resolving multi-gate conflicts once connectivity returns.
 
 ---
 
@@ -12,7 +12,7 @@ It lets organizers issue **Ed25519-signed QR passes** (with 8-character human-re
 2. [System Architecture](#system-architecture)
 3. [How Everything Works Under the Hood](#how-everything-works-under-the-hood)
    - [1. Cryptographic Pass Format (Ed25519)](#1-cryptographic-pass-format-ed25519)
-   - [2. Capacity-Safe Pass Issuance](#2-capacity-safe-pass-issuance)
+   - [2. Transactional Pass Issuance](#2-transactional-pass-issuance)
    - [3. The 3-Step Gate Check-In Pipeline](#3-the-3-step-gate-check-in-pipeline)
    - [4. Offline Roster Caching, ETag & Multi-Tab Sync](#4-offline-roster-caching-etag--multi-tab-sync)
    - [5. Offline Queue Sync & Conflict Resolution](#5-offline-queue-sync--conflict-resolution)
@@ -34,7 +34,6 @@ It lets organizers issue **Ed25519-signed QR passes** (with 8-character human-re
 | **Hall Wi-Fi drops during peak check-in** | Full Progressive Web App (PWA) backed by **IndexedDB**. Passes are verified cryptographically offline using a cached Ed25519 public key, marked used locally, and queued for automatic background sync. |
 | **Forged or tampered QR codes** | Every QR payload is signed on the server with an **Ed25519 private key** (`tweetnacl`). Gates verify the detached signature locally in milliseconds — tampered tokens are rejected immediately without a network call. |
 | **Screenshot sharing / double entry** | Online check-ins use an **atomic conditional SQL update** (`WHERE id = ? AND usedAt IS NULL`), preventing simultaneous gates from admitting the same pass twice. Offline scans mark the pass used locally and resolve cross-gate conflicts chronologically on sync. |
-| **Overselling workshop seats** | Pass issuance locks the target `Workshop` row (`SELECT ... FOR UPDATE`) inside a PostgreSQL transaction before checking `issuedCount >= capacity`. |
 | **Cracked screens, dim lighting, or camera issues** | Every pass also has a unique 8-character fallback code (`XXXX-XXXX`, excluding ambiguous characters `0/O/1/I`), plus support for **QR image upload** and **raw token paste**. |
 | **Database overload from many gate devices** | `GET /api/roster` uses an in-memory snapshot cache (30s TTL, 5s dirty cooldown), single-flight query coalescing, weak SHA-256 `ETag` / `304 Not Modified`, and cross-tab locking on the client. |
 
@@ -99,14 +98,12 @@ Where `JSON_PAYLOAD` is:
 
 ---
 
-### 2. Capacity-Safe Pass Issuance
+### 2. Transactional Pass Issuance
 
 `POST /api/passes` runs inside a PostgreSQL transaction (`prisma.$transaction`):
 
-1. **Row-Level Lock**: Executes `SELECT id, name, room, capacity FROM "Workshop" WHERE id = $1 FOR UPDATE` so concurrent registrations for the last seat are serialized.
-2. **Idempotency Check**: If the student (matched by normalized uppercase `rollNo`) already has a pass for that workshop (`@@unique([studentId, workshopId])`), it returns `200 OK` with `alreadyIssued: true` and the existing signed pass — without consuming another seat.
-3. **Capacity Check**: Counts existing passes for the workshop; if `issuedCount >= capacity`, returns `409 Conflict` with `code: "WORKSHOP_FULL"`.
-4. **Upsert & Sign**: Upserts the `Student`, allocates a unique 8-character short code, signs the Ed25519 token, inserts the `Pass`, marks the backend roster cache dirty, and returns `201 Created`.
+1. **Uniqueness Enforcement**: Normalizes `rollNo` (uppercase) and `email` (lowercase) and verifies neither is already registered (`409 Conflict` if duplicate).
+2. **Create & Sign**: Creates the `Student`, allocates a unique 8-character short code, signs the Ed25519 token, inserts the `Pass`, marks the backend roster cache dirty, and returns `201 Created`.
 
 ---
 
@@ -202,13 +199,13 @@ When connectivity returns (or the user clicks **Sync Queue**), `POST /api/sync` 
 - **Offline Queue & Sync History**: Live list of IndexedDB-queued scans awaiting sync and the latest 20 synced outcomes.
 
 ### 2. Issue Passes (`/issue`)
-- **Issue Form**: Workshop selector is placed at the top (shows `issued/capacity` and `— FULL` when full). When a full workshop is selected, a **Workshop Seats Full** alert appears and the student inputs & submit button are disabled. Otherwise, enter Student Full Name, Roll Number, Department, and Email to issue a signed pass.
+- **Issue Form**: Select a workshop at the top and enter Student Full Name, Roll Number, Department, and Email to issue a signed pass.
 - **Pass Card (`PassCard.jsx`)**: Displays a high-contrast SVG QR code (`qrcode.react`, `240px`, error correction level `M`), formatted short code, student/workshop details, **Copy Short Code**, **Copy QR Token**, and **Print Pass** (`window.print()` with `.no-print` styling).
-- **Issued Passes Directory**: Filter by workshop (with `(Full)` / `Seats Full` indicators) or search by student name, roll number, or short code; click any row to inspect or reprint its QR pass.
+- **Issued Passes Directory**: Filter by workshop or search by student name, roll number, or short code; click any row to inspect or reprint its QR pass.
 
 ### 3. Dashboard (`/dashboard`)
-- **Selected Workshop KPIs**: Total Passes Issued (vs capacity), Total Checked In, Remaining Pending, and Duplicate Attempts Blocked.
-- **Workshop Breakdown Cards**: Clickable cards for every workshop with attendance progress bars, `Full` badges, and per-workshop metrics.
+- **Selected Workshop KPIs**: Total Passes Issued, Total Checked In, Remaining Pending, and Duplicate Attempts Blocked.
+- **Workshop Breakdown Cards**: Clickable cards for every workshop with attendance progress bars and per-workshop metrics.
 - **Audit Log**: Latest 60 check-in and sync events for the selected workshop, showing timestamp, gate ID, student/pass code, source (`ONLINE` vs `OFFLINE_SYNC`), verdict badge, and details.
 
 ---
@@ -279,8 +276,8 @@ XEntry/
 
 Defined in [`backend/prisma/schema.prisma`](backend/prisma/schema.prisma):
 
-- **`Workshop`**: `id`, `slug` (unique), `name`, `room`, `startsAt`, `capacity` (default `150`), `createdAt`.
-- **`Student`**: `id`, `rollNo` (unique, normalized uppercase), `name`, `email`, `department` (optional), `createdAt`.
+- **`Workshop`**: `id`, `slug` (unique), `name`, `room`, `startsAt`, `createdAt`.
+- **`Student`**: `id`, `rollNo` (unique, normalized uppercase), `name`, `email` (unique, normalized lowercase), `department` (optional), `createdAt`.
 - **`Pass`**: `id` (`pass_<16 hex>`), `code` (unique 8-char fallback code), `studentId`, `workshopId`, `token` (signed Ed25519 QR string), `issuedAt`, `usedAt` (nullable — `null` means unused), `usedByGate` (nullable).
   - Enforces `@@unique([studentId, workshopId])` so a student gets at most one pass per workshop.
 - **`CheckInLog`**: `id`, `clientEventId` (unique, nullable — guarantees idempotent offline sync), `passId`, `passCode`, `studentName`, `workshopId`, `gateId`, `verdict` (`ACCEPTED` | `ALREADY_USED` | `WRONG_WORKSHOP` | `INVALID`), `source` (`ONLINE` | `OFFLINE_SYNC`), `scannedAt`, `processedAt`, `details`.
@@ -295,9 +292,9 @@ Base URL: `http://localhost:8080` (local) or your deployed backend URL.
 | --- | --- | --- |
 | `GET` | `/` | Basic liveness message. |
 | `GET` | `/api/health` | Runs `SELECT 1` against PostgreSQL; returns `200` if healthy or `503` if unreachable. |
-| `GET` | `/api/workshops` | Lists all workshops with live `issuedCount`, `checkedInCount`, `remainingCount`, `duplicateBlockedCount`, `seatsRemaining`, and `isFull`. |
+| `GET` | `/api/workshops` | Lists all workshops with live `issuedCount`, `checkedInCount`, `remainingCount`, and `duplicateBlockedCount`. |
 | `GET` | `/api/roster` | Returns `{ publicKey, generatedAt, workshops, passes }` for offline gate caching. Supports `If-None-Match` (`304 Not Modified`), `ETag`, `X-Roster-Cache` (`HIT`/`MISS`), and `?force=1`. |
-| `POST` | `/api/passes` | Issues a signed QR pass (`{ name, rollNo, email, department?, workshopId }`). Returns `201` (new), `200` (`alreadyIssued: true`), or `409` (`WORKSHOP_FULL`). |
+| `POST` | `/api/passes` | Issues a signed QR pass (`{ name, rollNo, email, department?, workshopId }`). Returns `201` (new) or `409` (duplicate roll number or email). |
 | `GET` | `/api/passes` | Lists up to 200 passes. Supports query params `workshopId`, `status` (`used` \| `unused`), and `search` (matches name, roll number, or short code). |
 | `GET` | `/api/passes/:id` | Fetches a single serialized pass by ID. |
 | `POST` | `/api/checkin` | Atomic online check-in. Accepts `{ token \| code \| passId, gateId, workshopId, scannedAt?, clientEventId? }`. Returns `{ verdict, message, pass?, usedAt?, usedByGate? }`. |
@@ -408,10 +405,6 @@ Open `http://localhost:5173` in your browser. It automatically redirects to `/ga
    - Check in an unused pass (via camera, image upload, QR token, or short code) → Admitted with **OFFLINE · PENDING SYNC** badge and added to the **Pending Offline Queue**.
    - Scan the same pass a second time while still offline → Immediately blocked locally as **DUPLICATE SCAN — ALREADY USED**.
    - Restore connectivity → Pending queue automatically syncs to `POST /api/sync`, clears out, and appears under **Recent Sync Results** and the **Dashboard** audit log with `OFFLINE_SYNC` badges.
-5. **Workshop Capacity Enforcement**:
-   - On **Issue Passes**, select a workshop whose issued count equals its capacity (`— FULL`).
-   - The **Workshop Seats Full** alert is displayed and the student form & submit button are disabled.
-   - Any direct `POST /api/passes` request for a new student to a full workshop is rejected with `409 Conflict` (`WORKSHOP_FULL`).
 
 ---
 
