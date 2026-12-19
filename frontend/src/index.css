@@ -245,6 +245,12 @@ select:focus {
   border-color: var(--primary);
 }
 
+input:disabled,
+select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .roster-meta {
   display: flex;
   align-items: center;
@@ -930,6 +936,13 @@ select:focus {
   margin-bottom: 1rem;
 }
 
+.table-heading-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
 .toolbar-controls {
   display: flex;
   gap: 0.55rem;
@@ -1058,6 +1071,12 @@ tbody tr.row-selected {
   line-height: 1.1;
 }
 
+.kpi-sub {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
 .text-green {
   color: var(--green);
 }
@@ -1102,6 +1121,14 @@ tbody tr.row-selected {
   align-items: flex-start;
   gap: 0.5rem;
   width: 100%;
+}
+
+.workshop-badges {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .progress-track {

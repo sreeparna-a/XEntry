@@ -164,10 +164,10 @@ const syncSchema = z.object({
     .max(1000),
 });
 
-async function generateUniqueShortCode() {
+async function generateUniqueShortCode(db = prisma) {
   for (let attempt = 0; attempt < 15; attempt++) {
     const code = generateShortCode();
-    const existing = await prisma.pass.findUnique({
+    const existing = await db.pass.findUnique({
       where: { code },
       select: { id: true },
     });
@@ -236,6 +236,8 @@ router.get("/workshops", async (req, res, next) => {
       const checkedInCount = checkedInMap.get(w.id) || 0;
       const remainingCount = Math.max(0, issuedCount - checkedInCount);
       const duplicateBlockedCount = duplicateBlockedMap.get(w.id) || 0;
+      const seatsRemaining = Math.max(0, w.capacity - issuedCount);
+      const isFull = issuedCount >= w.capacity;
 
       return {
         id: w.id,
@@ -248,6 +250,8 @@ router.get("/workshops", async (req, res, next) => {
         checkedInCount,
         remainingCount,
         duplicateBlockedCount,
+        seatsRemaining,
+        isFull,
       };
     });
 
@@ -298,74 +302,125 @@ router.post("/passes", async (req, res, next) => {
     const { name, rollNo, email, department, workshopId } = parsed.data;
     const normalizedRoll = rollNo.toUpperCase();
 
-    const workshop = await prisma.workshop.findUnique({ where: { id: workshopId } });
-    if (!workshop) {
-      return res.status(404).json({
-        success: false,
-        message: "Selected workshop not found",
+    const result = await prisma.$transaction(async (tx) => {
+      // Lock the workshop row so concurrent requests cannot exceed seat capacity
+      const lockedWorkshops = await tx.$queryRaw`
+        SELECT id, name, room, capacity
+        FROM "Workshop"
+        WHERE id = ${workshopId}
+        FOR UPDATE
+      `;
+      const workshop = lockedWorkshops[0];
+
+      if (!workshop) {
+        return {
+          status: 404,
+          created: false,
+          body: {
+            success: false,
+            message: "Selected workshop not found",
+          },
+        };
+      }
+
+      // Check if this student already has a pass for this workshop before enforcing capacity
+      const existingStudent = await tx.student.findUnique({
+        where: { rollNo: normalizedRoll },
       });
-    }
 
-    const student = await prisma.student.upsert({
-      where: { rollNo: normalizedRoll },
-      update: {
-        name,
-        email,
-        ...(department ? { department } : {}),
-      },
-      create: {
-        rollNo: normalizedRoll,
-        name,
-        email,
-        department: department || null,
-      },
-    });
+      if (existingStudent) {
+        const existingPass = await tx.pass.findUnique({
+          where: {
+            studentId_workshopId: {
+              studentId: existingStudent.id,
+              workshopId: workshop.id,
+            },
+          },
+          include: { student: true, workshop: true },
+        });
 
-    const existingPass = await prisma.pass.findUnique({
-      where: {
-        studentId_workshopId: {
-          studentId: student.id,
-          workshopId: workshop.id,
+        if (existingPass) {
+          return {
+            status: 200,
+            created: false,
+            body: {
+              success: true,
+              alreadyIssued: true,
+              message: "Pass already issued for this student & workshop",
+              pass: serializePass(existingPass),
+            },
+          };
+        }
+      }
+
+      const issuedCount = await tx.pass.count({
+        where: { workshopId: workshop.id },
+      });
+
+      if (issuedCount >= workshop.capacity) {
+        return {
+          status: 409,
+          created: false,
+          body: {
+            success: false,
+            code: "WORKSHOP_FULL",
+            message: `Workshop seats are already full for ${workshop.name} (${issuedCount}/${workshop.capacity} issued).`,
+            issuedCount,
+            capacity: workshop.capacity,
+          },
+        };
+      }
+
+      const student = await tx.student.upsert({
+        where: { rollNo: normalizedRoll },
+        update: {
+          name,
+          email,
+          ...(department ? { department } : {}),
         },
-      },
-      include: { student: true, workshop: true },
-    });
-
-    if (existingPass) {
-      return res.status(200).json({
-        success: true,
-        alreadyIssued: true,
-        message: "Pass already issued for this student & workshop",
-        pass: serializePass(existingPass),
+        create: {
+          rollNo: normalizedRoll,
+          name,
+          email,
+          department: department || null,
+        },
       });
-    }
 
-    const passId = `pass_${crypto.randomBytes(8).toString("hex")}`;
-    const code = await generateUniqueShortCode();
-    const token = signPassToken({
-      passId,
-      studentId: student.id,
-      workshopId: workshop.id,
-    });
-
-    const created = await prisma.pass.create({
-      data: {
-        id: passId,
-        code,
+      const passId = `pass_${crypto.randomBytes(8).toString("hex")}`;
+      const code = await generateUniqueShortCode(tx);
+      const token = signPassToken({
+        passId,
         studentId: student.id,
         workshopId: workshop.id,
-        token,
-      },
-      include: { student: true, workshop: true },
+      });
+
+      const created = await tx.pass.create({
+        data: {
+          id: passId,
+          code,
+          studentId: student.id,
+          workshopId: workshop.id,
+          token,
+        },
+        include: { student: true, workshop: true },
+      });
+
+      return {
+        status: 201,
+        created: true,
+        body: {
+          success: true,
+          alreadyIssued: false,
+          pass: serializePass(created),
+        },
+      };
     });
 
-    markRosterDirty();
+    if (result.created) {
+      markRosterDirty();
+    }
 
-    res.status(201).json({
-      success: true,
-      alreadyIssued: false,
-      pass: serializePass(created),
-    });
+    res.status(result.status).json(result.body);
   } catch (err) {
     next(err);
   }

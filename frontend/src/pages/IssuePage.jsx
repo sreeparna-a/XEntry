@@ -25,6 +25,18 @@ export default function IssuePage({ isOnline }) {
   const [filterWorkshop, setFilterWorkshop] = useState("all");
   const [search, setSearch] = useState("");
 
+  const isWorkshopFull = (w) =>
+    Boolean(w && (w.isFull ?? w.issuedCount >= w.capacity));
+
+  const selectedWorkshop = workshops.find((w) => w.id === workshopId) || null;
+  const isSelectedWorkshopFull = isWorkshopFull(selectedWorkshop);
+
+  const filteredWorkshop =
+    filterWorkshop !== "all"
+      ? workshops.find((w) => w.id === filterWorkshop) || null
+      : null;
+  const isFilteredWorkshopFull = isWorkshopFull(filteredWorkshop);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -35,9 +47,9 @@ export default function IssuePage({ isOnline }) {
       ]);
       setWorkshops(ws);
       setPasses(ps);
-      if (!workshopId && ws.length > 0) {
-        setWorkshopId(ws[0].id);
-      }
+      setWorkshopId((prev) =>
+        prev && ws.some((w) => w.id === prev) ? prev : ws[0]?.id || ""
+      );
     } catch (err) {
       setError(
         err?.response?.data?.message ||
@@ -46,7 +58,7 @@ export default function IssuePage({ isOnline }) {
     } finally {
       setLoading(false);
     }
-  }, [filterWorkshop, search, workshopId]);
+  }, [filterWorkshop, search]);
 
   useEffect(() => {
     loadData();
@@ -54,7 +66,16 @@ export default function IssuePage({ isOnline }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!name.trim() || !rollNo.trim() || !email.trim() || !workshopId) return;
+    if (!workshopId) return;
+
+    if (isSelectedWorkshopFull) {
+      setError(
+        `Workshop seats are already full for ${selectedWorkshop.name} (${selectedWorkshop.issuedCount}/${selectedWorkshop.capacity} issued).`
+      );
+      return;
+    }
+
+    if (!name.trim() || !rollNo.trim() || !email.trim()) return;
 
     setSubmitting(true);
     setError("");
@@ -88,6 +109,9 @@ export default function IssuePage({ isOnline }) {
       setError(
         err?.response?.data?.message || "Failed to issue pass. Check server connection."
       );
+      if (err?.response?.status === 409) {
+        await loadData();
+      }
     } finally {
       setSubmitting(false);
     }
@@ -112,11 +136,45 @@ export default function IssuePage({ isOnline }) {
 
           <form className="stack-form" onSubmit={handleSubmit}>
             <div className="field">
+              <label htmlFor="issue-workshop">Technical Workshop *</label>
+              <select
+                id="issue-workshop"
+                required
+                value={workshopId}
+                onChange={(e) => {
+                  setWorkshopId(e.target.value);
+                  setError("");
+                  setIssuedNotice("");
+                }}
+              >
+                {workshops.map((w) => {
+                  const full = isWorkshopFull(w);
+                  return (
+                    <option key={w.id} value={w.id}>
+                      {w.name} ({w.issuedCount}/{w.capacity} issued
+                      {full ? " — FULL" : ""})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            {isSelectedWorkshopFull && (
+              <div className="inline-error" role="alert">
+                <strong>Workshop Seats Full:</strong> All {selectedWorkshop.capacity}{" "}
+                seats for <strong>{selectedWorkshop.name}</strong> are already full (
+                {selectedWorkshop.issuedCount}/{selectedWorkshop.capacity} passes
+                issued). New passes cannot be issued for this workshop.
+              </div>
+            )}
+
+            <div className="field">
               <label htmlFor="student-name">Student Full Name *</label>
               <input
                 id="student-name"
                 type="text"
                 required
+                disabled={isSelectedWorkshopFull}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Riya Banerjee"
@@ -130,6 +188,7 @@ export default function IssuePage({ isOnline }) {
                   id="student-roll"
                   type="text"
                   required
+                  disabled={isSelectedWorkshopFull}
                   value={rollNo}
                   onChange={(e) => setRollNo(e.target.value)}
                   placeholder="e.g. CS24105"
@@ -140,6 +199,7 @@ export default function IssuePage({ isOnline }) {
                 <input
                   id="student-dept"
                   type="text"
+                  disabled={isSelectedWorkshopFull}
                   value={department}
                   onChange={(e) => setDepartment(e.target.value)}
                   placeholder="CSE / ECE / IT"
@@ -153,26 +213,11 @@ export default function IssuePage({ isOnline }) {
                 id="student-email"
                 type="email"
                 required
+                disabled={isSelectedWorkshopFull}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="student@college.edu"
               />
-            </div>
-
-            <div className="field">
-              <label htmlFor="issue-workshop">Technical Workshop *</label>
-              <select
-                id="issue-workshop"
-                required
-                value={workshopId}
-                onChange={(e) => setWorkshopId(e.target.value)}
-              >
-                {workshops.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name} ({w.issuedCount}/{w.capacity} issued)
-                  </option>
-                ))}
-              </select>
             </div>
 
             {error && <div className="inline-error">{error}</div>}
@@ -181,9 +226,13 @@ export default function IssuePage({ isOnline }) {
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={submitting || !isOnline}
+              disabled={submitting || !isOnline || isSelectedWorkshopFull}
             >
-              {submitting ? "Signing & Issuing Pass..." : "Issue Signed QR Pass"}
+              {isSelectedWorkshopFull
+                ? "Workshop Seats Full"
+                : submitting
+                ? "Signing & Issuing Pass..."
+                : "Issue Signed QR Pass"}
             </button>
           </form>
         </section>
@@ -209,7 +258,15 @@ export default function IssuePage({ isOnline }) {
       <section className="panel">
         <div className="table-toolbar">
           <div>
-            <h3>Issued Passes ({passes.length})</h3>
+            <div className="table-heading-row">
+              <h3>Issued Passes ({passes.length})</h3>
+              {isFilteredWorkshopFull && (
+                <span className="pill pill-conflict">
+                  Seats Full · {filteredWorkshop.issuedCount}/
+                  {filteredWorkshop.capacity}
+                </span>
+              )}
+            </div>
             <p className="muted-sm">Click any row to view QR code or copy token for testing.</p>
           </div>
           <div className="toolbar-controls">
@@ -221,6 +278,7 @@ export default function IssuePage({ isOnline }) {
               {workshops.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
+                  {isWorkshopFull(w) ? " (Full)" : ""}
                 </option>
               ))}
             </select>

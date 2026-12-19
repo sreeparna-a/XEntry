@@ -72,8 +72,12 @@ export default function DashboardPage({ isOnline }) {
     [isOnline, selectedWorkshopId]
   );
 
+  const isWorkshopFull = (w) =>
+    Boolean(w && (w.isFull ?? w.issuedCount >= w.capacity));
+
   const selectedWorkshop =
     workshops.find((w) => w.id === selectedWorkshopId) || workshops[0] || null;
+  const isSelectedFull = isWorkshopFull(selectedWorkshop);
 
   const issuedCount = selectedWorkshop?.issuedCount ?? 0;
   const checkedInCount = selectedWorkshop?.checkedInCount ?? 0;
@@ -105,6 +109,7 @@ export default function DashboardPage({ isOnline }) {
               {workshops.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name} ({w.room})
+                  {isWorkshopFull(w) ? " — FULL" : ""}
                 </option>
               ))}
             </select>
@@ -131,6 +136,9 @@ export default function DashboardPage({ isOnline }) {
             <span className="muted-sm">
               {selectedWorkshop.room} · Capacity {selectedWorkshop.capacity}
             </span>
+            {isSelectedFull && (
+              <span className="pill pill-conflict">Seats Full</span>
+            )}
           </div>
         </div>
       )}
@@ -138,7 +146,12 @@ export default function DashboardPage({ isOnline }) {
       <div className="kpi-grid">
         <div className="panel kpi-card">
           <span className="detail-label">Total Passes Issued</span>
-          <strong className="kpi-value">{issuedCount}</strong>
+          <strong className={`kpi-value ${isSelectedFull ? "text-red" : ""}`}>
+            {issuedCount}
+            {selectedWorkshop && (
+              <span className="kpi-sub"> / {selectedWorkshop.capacity}</span>
+            )}
+          </strong>
         </div>
         <div className="panel kpi-card">
           <span className="detail-label">Total Checked In</span>
@@ -164,6 +177,7 @@ export default function DashboardPage({ isOnline }) {
             w.remainingCount ?? Math.max(0, w.issuedCount - w.checkedInCount);
           const duplicates = w.duplicateBlockedCount ?? 0;
           const isSelected = w.id === selectedWorkshop?.id;
+          const isFull = isWorkshopFull(w);
 
           return (
             <button
@@ -179,7 +193,10 @@ export default function DashboardPage({ isOnline }) {
                   <h3>{w.name}</h3>
                   <p className="muted-sm">{w.room}</p>
                 </div>
-                <span className="pill pill-valid">{pct}% in</span>
+                <div className="workshop-badges">
+                  {isFull && <span className="pill pill-conflict">Full</span>}
+                  <span className="pill pill-valid">{pct}% in</span>
+                </div>
               </div>
               <div className="progress-track">
                 <div className="progress-fill" style={{ width: `${pct}%` }} />
@@ -187,7 +204,7 @@ export default function DashboardPage({ isOnline }) {
               <div className="workshop-kpi-grid">
                 <div className="workshop-kpi-item">
                   <span className="detail-label">Passes Issued</span>
-                  <strong>
+                  <strong className={isFull ? "text-red" : ""}>
                     {w.issuedCount} <span className="muted-sm">/ {w.capacity}</span>
                   </strong>
                 </div>
